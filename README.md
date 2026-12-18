@@ -1,0 +1,9 @@
+# Frame hujan NOAA ERR
+
+Menggambar citra intensitas hujan satelit dari data publik NOAA Enterprise Rain Rate (bucket S3
+`noaa-enterprise-rainrate-pds`) untuk Jawa dan sekitarnya, lalu menyimpannya ke penyimpanan objek.
+
+Isi repo ini dibuat oleh skrip ekspor; jangan disunting langsung.
+
+Pengaturan Actions: variabel `NOAA_ERR_BUCKET`; secret `R2_ACCOUNT_ID`, `NOAA_R2_ACCESS_KEY_ID`,
+`NOAA_R2_SECRET_ACCESS_KEY`.

@@ -1,0 +1,28 @@
+name: peta
+# Dipicu tiap 10 menit dari luar lewat workflow_dispatch. Menggambar frame hujan NOAA ERR ke R2.
+on:
+  workflow_dispatch:
+concurrency:
+  group: peta
+  cancel-in-progress: false
+permissions:
+  contents: read
+jobs:
+  gambar:
+    if: vars.NOAA_ERR_BUCKET != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: node apps/web/scripts/noaa-peta.ts --bucket "$BUCKET"
+        env:
+          BUCKET: ${{ vars.NOAA_ERR_BUCKET }}
+          R2_ENDPOINT: https://${{ secrets.R2_ACCOUNT_ID }}.r2.cloudflarestorage.com
+          AWS_ACCESS_KEY_ID: ${{ secrets.NOAA_R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.NOAA_R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+          AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+          AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
