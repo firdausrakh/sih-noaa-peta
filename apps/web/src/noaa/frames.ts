@@ -3,7 +3,7 @@
  * berproyeksi Mercator (lintang antarbaris diambil ulang) untuk sumber gambar MapLibre.
  */
 import { BlockReader, Hdf5, HttpRangeReader } from "./hdf5.ts";
-import { ERR_BUCKET, GRID, listSlots, MIN_AREA_COVERAGE, RAIN_FILL, RAIN_SCALE, SLOT_SECONDS, type ErrSlot } from "./err.ts";
+import { ERR_BUCKET, GRID, listSlots, MIN_AREA_COVERAGE, RAIN_FILL, SLOT_SECONDS, type ErrSlot } from "./err.ts";
 
 /** Jawa dan sekitarnya. Seluruhnya berada di satu chunk RRQPE (813x2250 sel), jadi biayanya setara membaca satu titik. */
 export const MAP_BOX = { north: -4, south: -11, west: 104, east: 117 } as const;
@@ -62,24 +62,20 @@ export function mercatorRows(rows = FRAME_ROWS, north = top, south = bottom): In
 
 const srcRows = mercatorRows();
 
-/** RGBA dari grid bersih; `colorOf` menerima mm/jam. */
-export function paintFrame(grid: Int16Array, colorOf: (mmh: number) => readonly [number, number, number] | null): Uint8ClampedArray<ArrayBuffer> {
+/** RGBA bernilai dari grid bersih (merah*256 + hijau = laju mentah, alfa 0 = tanpa hujan); diwarnai di peramban (recolor.ts). */
+export function encodeFrame(grid: Int16Array): Uint8ClampedArray<ArrayBuffer> {
   const out = new Uint8ClampedArray(FRAME_ROWS * FRAME_COLS * 4);
-  const memo = new Map<number, readonly [number, number, number] | null>();
   for (let y = 0; y < FRAME_ROWS; y++) {
     const base = srcRows[y]! * FRAME_COLS;
     for (let x = 0; x < FRAME_COLS; x++) {
       const raw = grid[base + x]!;
-      if (!raw) continue;
-      let c = memo.get(raw);
-      if (c === undefined) memo.set(raw, (c = colorOf(raw * RAIN_SCALE)));
-      if (c) out.set([c[0], c[1], c[2], 255], (y * FRAME_COLS + x) * 4);
+      if (raw > 0) out.set([raw >> 8, raw & 255, 0, 255], (y * FRAME_COLS + x) * 4);
     }
   }
   return out;
 }
 
 /** Keluaran penggambar frame di R2; Worker hanya mengalirkannya. */
-export const PETA_PREFIX = "noaa-err/peta/v1";
+export const PETA_PREFIX = "noaa-err/peta/v2";
 export const PETA_HOURS = 3;
 export interface PetaManifest { frames: { t: number; file: string }[] }

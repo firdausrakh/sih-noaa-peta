@@ -12,9 +12,8 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
-import { mmhColor } from "../src/noaa/colors.ts";
 import type { ErrSlot } from "../src/noaa/err.ts";
-import { FRAME_COLS, FRAME_ROWS, latestSlots, paintFrame, PETA_HOURS, PETA_PREFIX, readFrame, type PetaManifest } from "../src/noaa/frames.ts";
+import { FRAME_COLS, FRAME_ROWS, encodeFrame, latestSlots, PETA_HOURS, PETA_PREFIX, readFrame, type PetaManifest } from "../src/noaa/frames.ts";
 import { encodePng } from "./png.ts";
 import { dirStore, r2Store, type Store } from "./noaa-store.ts";
 
@@ -38,7 +37,7 @@ export async function run(store: Store, opts: { now?: number; fetcher?: typeof f
     try {
       const grid = await readFrame(slot, opts);
       if (grid) {
-        await store.put(`${PETA_PREFIX}/${file}`, encodePng(FRAME_COLS, FRAME_ROWS, paintFrame(grid, mmhColor)), "image/png");
+        await store.put(`${PETA_PREFIX}/${file}`, encodePng(FRAME_COLS, FRAME_ROWS, encodeFrame(grid)), "image/png");
         frames.push({ t: slot.start, file });
         drawn++;
         continue;
