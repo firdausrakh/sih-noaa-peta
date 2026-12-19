@@ -6,6 +6,8 @@
 import { DAS_CELLS } from "./dasCells.ts";
 import { RAIN_SCALE, SLOT_SECONDS } from "./err.ts";
 
+/** Naikkan bila cara menghitung prakiraan berubah: gambarnya dibuat ulang dengan nama baru dan catatannya dapat dibedakan. */
+export const NOWCAST_VERSION = 1;
 /** 18 langkah 10 menit = 3 jam. */
 export const NOWCAST_STEPS = 18;
 /** Gerak diukur antar frame berjarak 30 menit: pergeseran per 10 menit sering kurang dari satu sel. */

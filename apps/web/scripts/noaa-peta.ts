@@ -8,7 +8,8 @@
  * pada jalan berikutnya (NOAA dapat menerbitkan varian yang lebih lengkap).
  *
  * Dari frame satu jam terakhir dihitung juga prakiraan 3 jam ke depan (src/noaa/nowcast.ts). Kegagalannya tidak
- * menghalangi frame pengamatan.
+ * menghalangi frame pengamatan. Prakiraan yang berdasar data tepat jam juga dicatat untuk dinilai terhadap alat ukur
+ * hujan (src/noaa/nowcastLog.ts).
  */
 import { createHash } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -18,13 +19,12 @@ import { parseArgs } from "node:util";
 import { FRAME_COLS, FRAME_ROWS, encodeFrame, latestSlots, PETA_HOURS, PETA_PREFIX, readFrame, type PetaManifest } from "../src/noaa/frames.ts";
 import { DAS_CELLS } from "../src/noaa/dasCells.ts";
 import { SLOT_SECONDS, type ErrSlot } from "../src/noaa/err.ts";
-import { dasRates, nowcast, NOWCAST_STEPS } from "../src/noaa/nowcast.ts";
+import { dasRates, nowcast, NOWCAST_STEPS, NOWCAST_VERSION, type RateFrame } from "../src/noaa/nowcast.ts";
+import { appendLog, logEntry, logKey } from "../src/noaa/nowcastLog.ts";
 import { encodePng } from "./png.ts";
 import { dirStore, r2Store, type Store } from "./noaa-store.ts";
 
 const sha = (s: string) => createHash("sha256").update(s).digest("hex").slice(0, 8);
-/** Naikkan bila cara menghitung prakiraan berubah, agar gambarnya dibuat ulang dengan nama baru. */
-const NOWCAST_VERSION = 1;
 /** Frame yang dipakai menghitung gerak: satu jam terakhir. */
 const MOTION_SECONDS = 6 * SLOT_SECONDS;
 const fileOf = (slot: ErrSlot) => `${slot.start}-${sha(slot.key)}.png`;
@@ -65,12 +65,47 @@ export async function run(store: Store, opts: { now?: number; fetcher?: typeof f
   } catch (e) {
     failed.push(`Prakiraan: ${e instanceof Error ? e.message : String(e)}`);
   }
+  let catat = old.catat;
+  try {
+    catat = await record();
+  } catch (e) {
+    failed.push(`Catatan prakiraan: ${e instanceof Error ? e.message : String(e)}`);
+  }
   // Urutan penting: gambar dulu, lalu manifest, baru gambar lama dihapus.
-  await store.put(manifestKey, new TextEncoder().encode(JSON.stringify({ frames, ...(prakiraan && { prakiraan }) } satisfies PetaManifest)), "application/json");
+  await store.put(manifestKey, new TextEncoder().encode(JSON.stringify({ frames, ...(prakiraan && { prakiraan }), ...(catat && { catat }) } satisfies PetaManifest)), "application/json");
   const kept = new Set([...frames, ...(prakiraan?.frames ?? [])].map((f) => f.file).concat(prakiraan?.lama ?? []));
   const stale = [...old.frames, ...(old.prakiraan?.frames ?? [])].map((f) => f.file).concat(old.prakiraan?.lama ?? []);
   for (const file of stale) if (!kept.has(file)) await store.del(`${PETA_PREFIX}/${file}`);
-  return { drawn, total: frames.length, forecast: prakiraan?.frames.length ?? 0, failed };
+  return { drawn, total: frames.length, forecast: prakiraan?.frames.length ?? 0, catat, failed };
+
+  /** Grid satu jam sampai `end`, dari frame yang baru digambar atau dibaca ulang. */
+  async function history(end: number): Promise<RateFrame[]> {
+    const out: RateFrame[] = [];
+    for (const f of frames.filter((x) => x.t <= end && x.t >= end - MOTION_SECONDS)) {
+      const slot = slots.find((s) => s.start === f.t);
+      // Frame lama yang dipertahankan karena berkas barunya gagal dibaca tidak punya grid.
+      if (!slot || fileOf(slot) !== f.file) continue;
+      const grid = grids.get(f.file) ?? (await readFrame(slot, opts));
+      if (!grid) continue;
+      grids.set(f.file, grid);
+      out.push({ t: f.t, grid });
+    }
+    return out.at(-1)?.t === end ? out : [];
+  }
+
+  /** Catat prakiraan dari data tepat jam yang terakhir, sekali per jam; yang gagal dicoba lagi pada jalan berikutnya. */
+  async function record(): Promise<number | undefined> {
+    const last = frames.at(-1);
+    const hour = last && Math.floor(last.t / 3600) * 3600;
+    if (!hour || old.catat === hour) return old.catat;
+    const past = await history(hour);
+    const steps = past.length ? nowcast(past, FRAME_COLS, FRAME_ROWS) : null;
+    if (!steps) return old.catat;
+    const key = logKey(hour);
+    const entry = logEntry(hour, past.at(-1)!.grid, steps, NOWCAST_VERSION, Math.round(opts.now ?? Date.now() / 1000));
+    await store.put(key, await appendLog(await store.get(key), entry), "application/gzip");
+    return hour;
+  }
 
   async function forecast(): Promise<PetaManifest["prakiraan"]> {
     const last = frames.at(-1);
@@ -79,16 +114,8 @@ export async function run(store: Store, opts: { now?: number; fetcher?: typeof f
     const id = sha(`${NOWCAST_VERSION}:${recent.map((f) => f.file).join()}`);
     const name = (step: number) => `${last.t + step * SLOT_SECONDS}-${id}.png`;
     if (old.prakiraan?.t === last.t && old.prakiraan.frames[0]?.file === name(1)) return old.prakiraan;
-    const history = [];
-    for (const f of recent) {
-      const slot = slots.find((s) => s.start === f.t);
-      // Frame lama yang dipertahankan karena berkas barunya gagal dibaca tidak punya grid.
-      if (!slot || fileOf(slot) !== f.file) continue;
-      const grid = grids.get(f.file) ?? (await readFrame(slot, opts));
-      if (grid) history.push({ t: f.t, grid });
-    }
-    if (history.at(-1)?.t !== last.t) return undefined;
-    const steps = nowcast(history, FRAME_COLS, FRAME_ROWS);
+    const past = await history(last.t);
+    const steps = past.length ? nowcast(past, FRAME_COLS, FRAME_ROWS) : null;
     if (!steps) return undefined;
     const out: PetaManifest["frames"] = [];
     for (let i = 0; i < NOWCAST_STEPS; i++) {

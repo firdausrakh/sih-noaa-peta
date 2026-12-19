@@ -10,6 +10,8 @@ export const MAP_BOX = { north: -4, south: -11, west: 104, east: 117 } as const;
 const r0 = Math.round((GRID.latMax - MAP_BOX.north) / GRID.step), r1 = Math.round((GRID.latMax - MAP_BOX.south) / GRID.step);
 const c0 = Math.round((MAP_BOX.west - GRID.lonMin) / GRID.step), c1 = Math.round((MAP_BOX.east - GRID.lonMin) / GRID.step);
 export const FRAME_ROWS = r1 - r0, FRAME_COLS = c1 - c0;
+/** Baris dan kolom grid global pada sel pertama frame. */
+export const FRAME_ORIGIN = { row: r0, col: c0 } as const;
 
 /** Sudut gambar (searah jarum jam dari barat laut) pada tepi sel, bukan pusat sel. */
 const half = GRID.step / 2;
@@ -91,4 +93,6 @@ export interface PetaManifest {
     /** Gambar prakiraan sebelumnya: baru dihapus pada jalan berikutnya, karena manifest lama masih dipegang peramban. */
     lama: string[];
   };
+  /** Jam terakhir yang prakiraannya sudah dicatat untuk penilaian (nowcastLog.ts). */
+  catat?: number;
 }
