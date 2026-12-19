@@ -6,18 +6,27 @@
  *
  * Frame yang sudah ada dari berkas NOAA yang sama tidak digambar ulang. Frame bolong dilewati dan dicoba lagi
  * pada jalan berikutnya (NOAA dapat menerbitkan varian yang lebih lengkap).
+ *
+ * Dari frame satu jam terakhir dihitung juga prakiraan 3 jam ke depan (src/noaa/nowcast.ts). Kegagalannya tidak
+ * menghalangi frame pengamatan.
  */
 import { createHash } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
-import type { ErrSlot } from "../src/noaa/err.ts";
 import { FRAME_COLS, FRAME_ROWS, encodeFrame, latestSlots, PETA_HOURS, PETA_PREFIX, readFrame, type PetaManifest } from "../src/noaa/frames.ts";
+import { DAS_CELLS } from "../src/noaa/dasCells.ts";
+import { SLOT_SECONDS, type ErrSlot } from "../src/noaa/err.ts";
+import { dasRates, nowcast, NOWCAST_STEPS } from "../src/noaa/nowcast.ts";
 import { encodePng } from "./png.ts";
 import { dirStore, r2Store, type Store } from "./noaa-store.ts";
 
 const sha = (s: string) => createHash("sha256").update(s).digest("hex").slice(0, 8);
+/** Naikkan bila cara menghitung prakiraan berubah, agar gambarnya dibuat ulang dengan nama baru. */
+const NOWCAST_VERSION = 1;
+/** Frame yang dipakai menghitung gerak: satu jam terakhir. */
+const MOTION_SECONDS = 6 * SLOT_SECONDS;
 const fileOf = (slot: ErrSlot) => `${slot.start}-${sha(slot.key)}.png`;
 
 export async function run(store: Store, opts: { now?: number; fetcher?: typeof fetch; log?: (s: string) => void } = {}) {
@@ -27,18 +36,20 @@ export async function run(store: Store, opts: { now?: number; fetcher?: typeof f
   const old = stored ? (JSON.parse(new TextDecoder().decode(stored)) as PetaManifest) : { frames: [] };
   const slots = await latestSlots(PETA_HOURS, opts);
   if (!slots.length) throw new Error("Daftar berkas NOAA ERR kosong");
-  const before = new Map(old.frames.map((f) => [f.t, f.file]));
+  const before = new Map(old.frames.map((f) => [f.t, f]));
+  const grids = new Map<string, Int16Array>();
   const frames: PetaManifest["frames"] = [];
   const failed: string[] = [];
   let drawn = 0;
   for (const slot of slots) {
     const file = fileOf(slot), previous = before.get(slot.start);
-    if (previous === file) { frames.push({ t: slot.start, file }); continue; }
+    if (previous?.file === file && previous.das?.length === DAS_CELLS.length) { frames.push(previous); continue; }
     try {
       const grid = await readFrame(slot, opts);
       if (grid) {
         await store.put(`${PETA_PREFIX}/${file}`, encodePng(FRAME_COLS, FRAME_ROWS, encodeFrame(grid)), "image/png");
-        frames.push({ t: slot.start, file });
+        frames.push({ t: slot.start, file, das: dasRates(grid, FRAME_COLS) });
+        grids.set(file, grid);
         drawn++;
         continue;
       }
@@ -46,13 +57,47 @@ export async function run(store: Store, opts: { now?: number; fetcher?: typeof f
     } catch (e) {
       failed.push(`${new Date(slot.start * 1000).toISOString()}: ${e instanceof Error ? e.message : String(e)}`);
     }
-    if (previous) frames.push({ t: slot.start, file: previous });
+    if (previous) frames.push(previous);
+  }
+  let prakiraan: PetaManifest["prakiraan"];
+  try {
+    prakiraan = await forecast();
+  } catch (e) {
+    failed.push(`Prakiraan: ${e instanceof Error ? e.message : String(e)}`);
   }
   // Urutan penting: gambar dulu, lalu manifest, baru gambar lama dihapus.
-  await store.put(manifestKey, new TextEncoder().encode(JSON.stringify({ frames } satisfies PetaManifest)), "application/json");
-  const kept = new Set(frames.map((f) => f.file));
-  for (const f of old.frames) if (!kept.has(f.file)) await store.del(`${PETA_PREFIX}/${f.file}`);
-  return { drawn, total: frames.length, failed };
+  await store.put(manifestKey, new TextEncoder().encode(JSON.stringify({ frames, ...(prakiraan && { prakiraan }) } satisfies PetaManifest)), "application/json");
+  const kept = new Set([...frames, ...(prakiraan?.frames ?? [])].map((f) => f.file).concat(prakiraan?.lama ?? []));
+  const stale = [...old.frames, ...(old.prakiraan?.frames ?? [])].map((f) => f.file).concat(old.prakiraan?.lama ?? []);
+  for (const file of stale) if (!kept.has(file)) await store.del(`${PETA_PREFIX}/${file}`);
+  return { drawn, total: frames.length, forecast: prakiraan?.frames.length ?? 0, failed };
+
+  async function forecast(): Promise<PetaManifest["prakiraan"]> {
+    const last = frames.at(-1);
+    if (!last) return undefined;
+    const recent = frames.filter((f) => f.t >= last.t - MOTION_SECONDS);
+    const id = sha(`${NOWCAST_VERSION}:${recent.map((f) => f.file).join()}`);
+    const name = (step: number) => `${last.t + step * SLOT_SECONDS}-${id}.png`;
+    if (old.prakiraan?.t === last.t && old.prakiraan.frames[0]?.file === name(1)) return old.prakiraan;
+    const history = [];
+    for (const f of recent) {
+      const slot = slots.find((s) => s.start === f.t);
+      // Frame lama yang dipertahankan karena berkas barunya gagal dibaca tidak punya grid.
+      if (!slot || fileOf(slot) !== f.file) continue;
+      const grid = grids.get(f.file) ?? (await readFrame(slot, opts));
+      if (grid) history.push({ t: f.t, grid });
+    }
+    if (history.at(-1)?.t !== last.t) return undefined;
+    const steps = nowcast(history, FRAME_COLS, FRAME_ROWS);
+    if (!steps) return undefined;
+    const out: PetaManifest["frames"] = [];
+    for (let i = 0; i < NOWCAST_STEPS; i++) {
+      const file = name(i + 1);
+      await store.put(`${PETA_PREFIX}/${file}`, encodePng(FRAME_COLS, FRAME_ROWS, encodeFrame(steps[i]!)), "image/png");
+      out.push({ t: last.t + (i + 1) * SLOT_SECONDS, file, das: dasRates(steps[i]!, FRAME_COLS) });
+    }
+    return { t: last.t, das: DAS_CELLS.map((d) => d.name), frames: out, lama: old.prakiraan?.frames.map((f) => f.file) ?? [] };
+  }
 }
 
 if (import.meta.main) {
@@ -63,7 +108,7 @@ if (import.meta.main) {
   const work = values.bucket ? await mkdtemp(join(tmpdir(), "noaa-")) : null;
   try {
     const r = await run(values.dir ? dirStore(values.dir) : r2Store(values.bucket!, endpoint!, work!));
-    console.log(`Selesai: ${r.drawn} frame digambar, ${r.total} tersedia, ${r.failed.length} gagal.`);
+    console.log(`Selesai: ${r.drawn} frame digambar, ${r.total} tersedia, ${r.forecast} prakiraan, ${r.failed.length} gagal.`);
     if (r.failed.length) { console.error(r.failed.join("\n")); process.exitCode = 1; }
   } finally {
     if (work) await rm(work, { recursive: true, force: true });

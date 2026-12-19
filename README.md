@@ -1,7 +1,8 @@
 # Frame hujan NOAA ERR
 
 Menggambar citra intensitas hujan satelit dari data publik NOAA Enterprise Rain Rate (bucket S3
-`noaa-enterprise-rainrate-pds`) untuk Jawa dan sekitarnya, lalu menyimpannya ke penyimpanan objek.
+`noaa-enterprise-rainrate-pds`) untuk Jawa dan sekitarnya, menghitung prakiraan 3 jam ke depan dari pergerakan hujan, lalu menyimpannya ke
+penyimpanan objek. Prakiraan ini bukan peringatan resmi.
 
 Isi repo ini dibuat oleh skrip ekspor; jangan disunting langsung.
 

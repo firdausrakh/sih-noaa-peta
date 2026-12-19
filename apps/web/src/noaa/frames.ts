@@ -78,4 +78,17 @@ export function encodeFrame(grid: Int16Array): Uint8ClampedArray<ArrayBuffer> {
 /** Keluaran penggambar frame di R2; Worker hanya mengalirkannya. */
 export const PETA_PREFIX = "noaa-err/peta/v2";
 export const PETA_HOURS = 3;
-export interface PetaManifest { frames: { t: number; file: string }[] }
+/** `das` = laju rata-rata tiap DAS (mm/jam), urutannya mengikuti `prakiraan.das`. */
+export interface PetaFrame { t: number; file: string; das?: number[] }
+export interface PetaManifest {
+  frames: PetaFrame[];
+  /** Prakiraan dari pergerakan hujan (nowcast.ts); tidak ada bila gerak tidak dapat dihitung. */
+  prakiraan?: {
+    /** Waktu frame pengamatan yang menjadi dasarnya. */
+    t: number;
+    das: string[];
+    frames: PetaFrame[];
+    /** Gambar prakiraan sebelumnya: baru dihapus pada jalan berikutnya, karena manifest lama masih dipegang peramban. */
+    lama: string[];
+  };
+}
