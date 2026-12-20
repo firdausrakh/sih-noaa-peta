@@ -26,3 +26,28 @@ jobs:
           AWS_DEFAULT_REGION: auto
           AWS_REQUEST_CHECKSUM_CALCULATION: when_required
           AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
+  # Prakiraan ECMWF IFS: terpisah agar kegagalannya tidak menghentikan frame peta. Pembaca GRIB hanya dipasang bila ada data baru.
+  model:
+    if: vars.NOAA_ERR_BUCKET != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    env:
+      BUCKET: ${{ vars.NOAA_ERR_BUCKET }}
+      R2_ENDPOINT: https://${{ secrets.R2_ACCOUNT_ID }}.r2.cloudflarestorage.com
+      AWS_ACCESS_KEY_ID: ${{ secrets.NOAA_R2_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.NOAA_R2_SECRET_ACCESS_KEY }}
+      AWS_DEFAULT_REGION: auto
+      AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+      AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - id: cek
+        run: node apps/web/scripts/prakiraan-model.ts --bucket "$BUCKET" --cek
+      - if: steps.cek.outputs.baru == 'true'
+        run: |
+          python3 -m venv "$RUNNER_TEMP/py"
+          "$RUNNER_TEMP/py/bin/pip" install -q eccodes==2.50.1 numpy==2.5.5
+          PYTHON="$RUNNER_TEMP/py/bin/python" node apps/web/scripts/prakiraan-model.ts --bucket "$BUCKET"
