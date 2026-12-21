@@ -1,7 +1,8 @@
-"""Baca pesan GRIB curah hujan ECMWF (tp, kumulatif) dan cetak nilai wilayah kerja sebagai JSON.
+"""Baca pesan GRIB curah hujan (tp, kumulatif) ECMWF atau NOAA dan cetak nilainya di grid tujuan sebagai JSON.
 
 python ifs-decode.py <berkas.grib2> <lat utara> <lon barat> <langkah derajat> <baris> <kolom>
 
+Grid sumber yang jaraknya berbeda (0,25 derajat) diinterpolasi bilinear.
 Keluaran: [{"step": jam, "total": [mm, ...]}, ...], baris dari utara. Perlu paket eccodes (pemadatan CCSDS).
 """
 import json
@@ -22,13 +23,23 @@ with open(path, "rb") as f:
         ni, nj = ec.codes_get(g, "Ni"), ec.codes_get(g, "Nj")
         lat0, lon0 = ec.codes_get(g, "latitudeOfFirstGridPointInDegrees"), ec.codes_get(g, "longitudeOfFirstGridPointInDegrees")
         di, dj = ec.codes_get(g, "iDirectionIncrementInDegrees"), ec.codes_get(g, "jDirectionIncrementInDegrees")
-        if ec.codes_get(g, "jScansPositively") or ec.codes_get(g, "iScansNegatively") or abs(di - step) > 1e-6 or abs(dj - step) > 1e-6:
-            raise SystemExit("Susunan grid ECMWF berubah")
+        if ec.codes_get(g, "jScansPositively") or ec.codes_get(g, "iScansNegatively"):
+            raise SystemExit("Susunan grid sumber berubah")
         values = ec.codes_get_values(g)
-        r0, c0 = round((lat0 - north) / dj), round(((west - lon0) % 360) / di)
-        total = [round(float(values[(r0 + r) * ni + (c0 + c) % ni]) * scale, 3) for r in range(rows) for c in range(cols)]
-        if r0 < 0 or r0 + rows > nj:
-            raise SystemExit("Wilayah kerja di luar grid")
+        # Dibulatkan agar titik yang tepat di grid sumber tidak bergeser oleh galat pecahan.
+        y = [round((lat0 - north + r * step) / dj, 6) for r in range(rows)]
+        x = [round(((west + c * step - lon0) % 360) / di, 6) for c in range(cols)]
+        if y[0] < 0 or y[-1] > nj - 1:
+            raise SystemExit("Wilayah tujuan di luar grid sumber")
+
+        def at(yy, xx):
+            a, b = int(yy), int(xx)
+            f, g_ = yy - a, xx - b
+            v = lambda j, i: float(values[min(j, nj - 1) * ni + i % ni])
+            return (v(a, b) * (1 - g_) + v(a, b + 1) * g_) * (1 - f) + (v(a + 1, b) * (1 - g_) + v(a + 1, b + 1) * g_) * f
+
+        total = [round(at(yy, xx) * scale, 3) for yy in y for xx in x]
+        ec.codes_set(g, "stepUnits", 1)
         out.append({"step": int(ec.codes_get(g, "endStep")), "total": total})
         ec.codes_release(g)
 json.dump(out, sys.stdout)

@@ -27,23 +27,23 @@ export const FAR = Array.from({ length: 12 }, (_, i) => 150 + i * 6);
 const isLong = (run: number) => run % (2 * RUN_EVERY) === 0;
 const KEY = `${MODEL_PREFIX}/ifs.json`;
 
-interface Opts { now?: number; fetcher?: typeof fetch; wait?: (ms: number) => Promise<unknown> }
-type Decode = (grib: Uint8Array) => Promise<{ step: number; total: number[] }[]>;
+export interface Opts { now?: number; fetcher?: typeof fetch; wait?: (ms: number) => Promise<unknown>; /** Batas satu permintaan (ms). */ timeout?: number }
+export type Decode = (grib: Uint8Array) => Promise<{ step: number; total: number[] }[]>;
 
 export function fileBase(run: number, step: number): string {
   const s = new Date(run * 1000).toISOString(), day = s.slice(0, 10).replaceAll("-", ""), hh = s.slice(11, 13);
   return `${day}/${hh}z/ifs/0p1/oper/${day}${hh}0000-${step}h-oper-fc-sfc`;
 }
 
-/** Ambil dari cermin mana pun yang menjawab. Null hanya bila cermin pertama yang sehat menyatakan berkasnya tidak ada. */
-async function grab(path: string, range: string | null, o: Opts): Promise<Response | null> {
+/** Ambil dari cermin mana pun yang menjawab. Null hanya bila cermin pertama yang sehat menyatakan berkasnya tidak ada (`missing`). */
+export async function grab(path: string, range: string | null, o: Opts, mirrors: readonly string[] = MIRRORS, missing: readonly number[] = [404]): Promise<Response | null> {
   const wait = o.wait ?? ((ms: number) => new Promise((r) => setTimeout(r, ms)));
   let last = "";
   for (let i = 0; i < 3; i++) {
-    for (const base of MIRRORS) {
+    for (const base of mirrors) {
       try {
-        const res = await (o.fetcher ?? fetch)(`${base}/${path}`, { headers: range ? { Range: range } : {}, signal: AbortSignal.timeout(60_000) });
-        if (res.status === 404) { await res.body?.cancel(); return null; }
+        const res = await (o.fetcher ?? fetch)(`${base}/${path}`, { headers: range ? { Range: range } : {}, signal: AbortSignal.timeout(o.timeout ?? 60_000) });
+        if (missing.includes(res.status)) { await res.body?.cancel(); return null; }
         // Jawaban 200 untuk permintaan sebagian berarti seluruh berkas (puluhan MB).
         if (res.status === (range ? 206 : 200)) return res;
         await res.body?.cancel();
@@ -111,6 +111,15 @@ export async function run(store: Store, decode: Decode, o: Opts & { check?: bool
   return { run: next, model };
 }
 
+/** Pembaca GRIB lewat Python; berkas sementaranya ditulis ke `work`. */
+export const pythonDecode = (work: string): Decode => async (grib) => {
+  const file = join(work, "tp.grib2"), g = MODEL_GRID;
+  await writeFile(file, grib);
+  const { stdout } = await promisify(execFile)(process.env.PYTHON ?? "python3",
+    [join(import.meta.dirname, "ifs-decode.py"), file, ...[g.north, g.west, g.step, g.rows, g.cols].map(String)], { maxBuffer: 64 << 20 });
+  return JSON.parse(stdout);
+};
+
 if (import.meta.main) {
   const { values } = parseArgs({ options: { dir: { type: "string" }, bucket: { type: "string" }, cek: { type: "boolean" } } });
   const endpoint = process.env.R2_ENDPOINT;
@@ -118,13 +127,7 @@ if (import.meta.main) {
   if (values.bucket && !endpoint) throw new Error("R2_ENDPOINT belum diisi");
   const work = await mkdtemp(join(tmpdir(), "ifs-"));
   try {
-    const decode: Decode = async (grib) => {
-      const file = join(work, "tp.grib2"), g = MODEL_GRID;
-      await writeFile(file, grib);
-      const { stdout } = await promisify(execFile)(process.env.PYTHON ?? "python3",
-        [join(import.meta.dirname, "ifs-decode.py"), file, ...[g.north, g.west, g.step, g.rows, g.cols].map(String)], { maxBuffer: 64 << 20 });
-      return JSON.parse(stdout);
-    };
+    const decode = pythonDecode(work);
     const r = await run(values.dir ? dirStore(values.dir) : r2Store(values.bucket!, endpoint!, work), decode, { check: values.cek });
     if (values.cek && process.env.GITHUB_OUTPUT) await appendFile(process.env.GITHUB_OUTPUT, `baru=${r.run !== null}\n`);
     console.log(r.run === null ? "Belum ada jalan model yang lebih baru." : `${values.cek ? "Tersedia" : "Selesai"}: jalan ${new Date(r.run * 1000).toISOString()}`);

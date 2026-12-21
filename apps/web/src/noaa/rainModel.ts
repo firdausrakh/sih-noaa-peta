@@ -47,6 +47,9 @@ function dasWeights(): Map<number, number>[] {
   }));
 }
 
+/** Rata-rata tiap DAS (urutan DAS_CELLS) dari nilai di MODEL_GRID, dibulatkan. */
+export const dasMeans = (cells: readonly number[]): number[] => dasWeights().map((w) => Math.round([...w].reduce((a, [i, k]) => a + cells[i]! * k, 0)));
+
 /** Susun berkas dari hujan kumulatif sejak `run` (mm) pada tiap akhir langkah. */
 export function buildModel(run: number, published: number, steps: { time: number; total: ArrayLike<number> }[]): RainModel {
   const size = MODEL_GRID.rows * MODEL_GRID.cols;
@@ -65,7 +68,7 @@ export function buildModel(run: number, published: number, steps: { time: number
     before = total;
     at = time;
   }
-  const dasMm = mm.map((cells) => dasWeights().map((w) => Math.round([...w].reduce((a, [i, k]) => a + cells[i]! * k, 0))));
+  const dasMm = mm.map(dasMeans);
   return { format: 1, run, published, grid: { ...MODEL_GRID }, times: steps.map((s) => s.time), mm, das: DAS_CELLS.map((d) => d.name), dasMm };
 }
 
@@ -128,18 +131,6 @@ export function modelCell({ north, west, step, rows, cols }: RainModel["grid"], 
 /** Masih layak ditampilkan? */
 export const usableModel = (m: RainModel, now: number) => now - m.run <= MODEL_MAX_AGE && dailyPeriods(m, now).length > 0;
 
-/** Kelas hujan (mm): batas bawah dan warna, satu rona dari terang ke gelap agar tidak tertukar dengan skala mm/jam satelit. */
-export const MODEL_CLASSES: readonly { min: number; label: string; color: readonly [number, number, number] }[] = [
-  { min: 1, label: "1 sampai 5", color: [207, 226, 248] },
-  { min: 5, label: "5 sampai 10", color: [163, 200, 240] },
-  { min: 10, label: "10 sampai 20", color: [111, 168, 228] },
-  { min: 20, label: "20 sampai 35", color: [63, 134, 210] },
-  { min: 35, label: "35 sampai 50", color: [36, 100, 171] },
-  { min: 50, label: "50 sampai 75", color: [22, 70, 128] },
-  { min: 75, label: "75 atau lebih", color: [11, 44, 85] },
-];
-/** Warna kelas; null di bawah 1 mm. */
-export const modelColor = (mm: number) => MODEL_CLASSES.filter((c) => mm >= c.min).at(-1)?.color ?? null;
 /** Sudut gambar grid untuk peta: kiri atas, kanan atas, kanan bawah, kiri bawah. */
 export function modelCorners({ north, west, step, rows, cols }: RainModel["grid"]): [[number, number], [number, number], [number, number], [number, number]] {
   const t = north + step / 2, l = west - step / 2, b = t - rows * step, r = l + cols * step;

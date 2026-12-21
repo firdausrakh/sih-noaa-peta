@@ -26,7 +26,7 @@ jobs:
           AWS_DEFAULT_REGION: auto
           AWS_REQUEST_CHECKSUM_CALCULATION: when_required
           AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
-  # Prakiraan ECMWF IFS: terpisah agar kegagalannya tidak menghentikan frame peta. Pembaca GRIB hanya dipasang bila ada data baru.
+  # Prakiraan ECMWF IFS dan rata-rata harian empat model: terpisah agar kegagalannya tidak menghentikan frame peta. Pembaca GRIB hanya dipasang bila ada data baru.
   model:
     if: vars.NOAA_ERR_BUCKET != ''
     runs-on: ubuntu-latest
@@ -46,8 +46,14 @@ jobs:
           node-version: '24'
       - id: cek
         run: node apps/web/scripts/prakiraan-model.ts --bucket "$BUCKET" --cek
-      - if: steps.cek.outputs.baru == 'true'
+      - id: harian
+        run: node apps/web/scripts/prakiraan-gabungan.ts --bucket "$BUCKET" --cek
+      - if: steps.cek.outputs.baru == 'true' || steps.harian.outputs.baru == 'true'
         run: |
           python3 -m venv "$RUNNER_TEMP/py"
           "$RUNNER_TEMP/py/bin/pip" install -q eccodes==2.50.1 numpy==2.5.5
-          PYTHON="$RUNNER_TEMP/py/bin/python" node apps/web/scripts/prakiraan-model.ts --bucket "$BUCKET"
+          echo "PYTHON=$RUNNER_TEMP/py/bin/python" >> "$GITHUB_ENV"
+      - if: steps.cek.outputs.baru == 'true'
+        run: node apps/web/scripts/prakiraan-model.ts --bucket "$BUCKET"
+      - if: steps.cek.outputs.baru == 'true' || steps.harian.outputs.baru == 'true'
+        run: node apps/web/scripts/prakiraan-gabungan.ts --bucket "$BUCKET"
