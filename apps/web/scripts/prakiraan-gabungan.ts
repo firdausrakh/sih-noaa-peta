@@ -4,14 +4,15 @@
  *
  *   node apps/web/scripts/prakiraan-gabungan.ts --dir <folder> | --bucket <nama R2> [--cek]
  *
- * Hanya jumlah kumulatif pada pukul 00 UTC (07.00 WIB) yang diunduh. Model yang gagal atau terlambat dilewati dan dicoba lagi pada
+ * Hasilnya harian.json (rata-rata) dan harian-<model>.json (tiap model, dengan sisa hari ini). Hanya jumlah kumulatif pada pukul
+ * 00 UTC (07.00 WIB) dan awal 6 jam yang berjalan yang diunduh. Model yang gagal atau terlambat dilewati dan dicoba lagi pada
  * jalan berikutnya. Sekali per hari UTC, ramalan tiap model di wilayah kerja disimpan untuk dinilai terhadap alat ukur hujan.
  */
 import { appendFile, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
-import { buildDailyMean, MEAN_KEY, meanDays, type DailyMean, type MeanModel, type ModelDays } from "../src/noaa/dailyMean.ts";
+import { buildDailyMean, MEAN_KEY, meanDays, modelKey, type DailyMean, type MeanModel, type ModelDays } from "../src/noaa/dailyMean.ts";
 import { DAS_CELLS } from "../src/noaa/dasCells.ts";
 import { gridSum, MODEL_GRID, MODEL_MAX_AGE, MODEL_PREFIX, type RainModel } from "../src/noaa/rainModel.ts";
 import { dirStore, r2Store, type Store } from "./noaa-store.ts";
@@ -61,11 +62,12 @@ export async function newestRunOf(s: Source, end: number, now: number, o: Opts):
   return null;
 }
 
-async function fetchDays(s: Source, run: number, days: readonly number[], decode: Decode, o: Opts): Promise<ModelDays> {
-  const steps = [...days, days.at(-1)! + DAY].map((t) => (t - run) / HOUR);
+async function fetchDays(s: Source, run: number, block: number, days: readonly number[], decode: Decode, o: Opts): Promise<ModelDays> {
+  const steps = [block, ...days, days.at(-1)! + DAY].map((t) => (t - run) / HOUR);
   let published = run;
   const parts: Uint8Array[] = [];
-  for (const step of steps) {
+  // Langkah 0 selalu nol dan tidak punya pesan hujan.
+  for (const step of steps.filter((x) => x > 0)) {
     const grib = pathOf(s, run, step), index = await grab(s.index(grib), null, o, s.mirrors, s.missing);
     if (!index) throw new Error(`${s.index(grib)} tidak ada`);
     published = Math.max(published, Date.parse(index.headers.get("last-modified") ?? "") / 1000 || 0);
@@ -76,23 +78,25 @@ async function fetchDays(s: Source, run: number, days: readonly number[], decode
     parts.push(new Uint8Array(await res.arrayBuffer()));
   }
   const decoded = await decode(Buffer.concat(parts)), total = (step: number) => {
+    if (step === 0) return decoded[0]!.total.map(() => 0);
     const d = decoded.find((x) => x.step === step);
     if (!d) throw new Error(`${s.name}: langkah ${step} jam hilang setelah dibaca`);
     return d.total;
   };
-  return { name: s.name, run, published, days: days.map((_, i) => { const a = total(steps[i]!), b = total(steps[i + 1]!); return b.map((v, c) => v - a[c]!); }) };
+  const [today, ...rest] = steps.slice(1).map((step, i) => { const a = total(steps[i]!), b = total(step); return b.map((v, c) => v - a[c]!); });
+  return { name: s.name, run, published, days: rest, today: { from: block, mm: today! } };
 }
 
 const json = <T>(b: Uint8Array | null) => b && (JSON.parse(new TextDecoder().decode(b)) as T);
 const bytes = (v: unknown) => new TextEncoder().encode(JSON.stringify(v));
 
-/** `changed` = ada jalan model baru, atau harinya berganti. */
+/** `changed` = ada jalan model baru, atau 6 jam yang berjalan berganti (termasuk ganti hari). */
 export async function run(store: Store, decode: Decode, opts: Opts & { check?: boolean } = {}): Promise<{ changed: boolean; mean?: DailyMean; failed: string[] }> {
   // Berkasnya kecil; server yang macet jangan sampai menghabiskan waktu pekerjaan.
   const o = { timeout: 15_000, ...opts };
-  const now = o.now ?? Date.now() / 1000, days = meanDays(now), end = days.at(-1)! + DAY, failed: string[] = [];
+  const now = o.now ?? Date.now() / 1000, days = meanDays(now), end = days.at(-1)! + DAY, block = Math.floor(now / RUN_EVERY) * RUN_EVERY, failed: string[] = [];
   const ifs = json<RainModel>(await store.get(`${MODEL_PREFIX}/ifs.json`));
-  const old = json<DailyMean>(await store.get(MEAN_KEY));
+  const old = json<DailyMean & { block?: number }>(await store.get(MEAN_KEY));
   const sums = ifs && now - ifs.run <= MODEL_MAX_AGE ? days.map((from) => gridSum(ifs, { from, to: from + DAY })) : [];
   const ifsDays = sums.length && sums.every((d) => d !== null) ? sums : null;
   const runs: Partial<Record<MeanModel, number>> = ifsDays ? { ifs: ifs!.run } : {};
@@ -102,17 +106,18 @@ export async function run(store: Store, decode: Decode, opts: Opts & { check?: b
       if (r !== null) runs[s.name] = r;
     } catch (e) { failed.push(`${s.name}: ${e instanceof Error ? e.message : e}`); }
   }));
-  const sameDay = old?.days[0]?.from === days[0], names = Object.keys(runs) as MeanModel[];
-  const changed = names.length > 0 && (!sameDay || names.some((n) => runs[n]! > (old?.runs[n] ?? 0)));
+  const names = Object.keys(runs) as MeanModel[];
+  const changed = names.length > 0 && (old?.block !== block || names.some((n) => runs[n]! > (old?.runs[n] ?? 0)));
   if (!changed || o.check) return { changed, failed };
 
   const models: ModelDays[] = ifsDays ? [{ name: "ifs", run: ifs!.run, published: ifs!.published, days: ifsDays }] : [];
   for (const s of SOURCES) {
     if (runs[s.name] === undefined) continue;
-    try { models.push(await fetchDays(s, runs[s.name]!, days, decode, o)); } catch (e) { failed.push(`${s.name}: ${e instanceof Error ? e.message : e}`); }
+    try { models.push(await fetchDays(s, runs[s.name]!, block, days, decode, o)); } catch (e) { failed.push(`${s.name}: ${e instanceof Error ? e.message : e}`); }
   }
-  const mean = buildDailyMean(days, models, DAS_CELLS.map((d) => d.name));
-  await store.put(MEAN_KEY, bytes(mean), "application/json");
+  const das = DAS_CELLS.map((d) => d.name), mean = buildDailyMean(days, models, das);
+  for (const m of models) if (m.name !== "ifs") await store.put(modelKey(m.name), bytes(buildDailyMean(days, [m], das)), "application/json");
+  await store.put(MEAN_KEY, bytes({ ...mean, block }), "application/json");
   const key = `${LOG_PREFIX}/${new Date(now * 1000).toISOString().slice(0, 10).replaceAll("-", "/")}.json`;
   if (!(await store.get(key))) {
     const { row, col, rows, cols } = LOG_BOX, crop = (d: ArrayLike<number>) => Array.from({ length: rows * cols }, (_, i) => Math.round(d[(row + Math.floor(i / cols)) * MODEL_GRID.cols + col + (i % cols)]! * 100));

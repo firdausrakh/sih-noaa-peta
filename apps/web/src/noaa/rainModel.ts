@@ -1,6 +1,5 @@
 /**
- * Prakiraan hujan dari model (ECMWF IFS, kelak GSMaP RIKEN) untuk Jawa dan sekitarnya. Satu bentuk berkas untuk semua sumber,
- * agar tampilan tidak perlu tahu sumbernya. Dipakai peramban dan scripts/prakiraan-model.ts (tanpa dependensi).
+ * Prakiraan hujan ECMWF IFS per langkah untuk Jawa dan sekitarnya. Dipakai peramban dan scripts/prakiraan-model.ts (tanpa dependensi).
  */
 import { DAS_CELLS } from "./dasCells.ts";
 import { FRAME_COLS, FRAME_CORNERS, FRAME_ROWS } from "./frames.ts";
