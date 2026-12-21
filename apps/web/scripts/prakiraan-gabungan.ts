@@ -23,7 +23,7 @@ export const LOG_PREFIX = "noaa-err/prakiraan-harian/v1";
 /** Wilayah kerja ditambah sekitar dua sel, pada MODEL_GRID. */
 const LOG_BOX = { row: 31, col: 48, rows: 17, cols: 27 };
 
-interface Source {
+export interface Source {
   name: Exclude<MeanModel, "ifs">;
   mirrors: readonly string[];
   /** Jawaban yang berarti berkasnya belum ada. */
@@ -53,17 +53,17 @@ export const SOURCES: readonly Source[] = [
 ];
 const pathOf = (s: Source, run: number, step: number) => { const t = new Date(run * 1000).toISOString(); return s.grib(t.slice(0, 10).replaceAll("-", ""), t.slice(11, 13), step); };
 
-/** Jalan terbaru yang sudah terbit sampai akhir hari terakhir; null bila tidak ada yang cukup baru. */
-export async function newestRunOf(s: Source, end: number, now: number, o: Opts): Promise<number | null> {
+/** Jalan terbaru yang sudah terbit sampai `end` (tetap, atau menurut waktu mulainya); null bila tidak ada yang cukup baru. */
+export async function newestRunOf(s: Source, end: number | ((run: number) => number), now: number, o: Opts): Promise<number | null> {
   for (let run = Math.floor(now / RUN_EVERY) * RUN_EVERY; run > now - MODEL_MAX_AGE; run -= RUN_EVERY) {
-    const res = await grab(s.index(pathOf(s, run, (end - run) / HOUR)), null, o, s.mirrors, s.missing);
+    const res = await grab(s.index(pathOf(s, run, ((typeof end === "number" ? end : end(run)) - run) / HOUR)), null, o, s.mirrors, s.missing);
     if (res) { await res.body?.cancel(); return run; }
   }
   return null;
 }
 
-async function fetchDays(s: Source, run: number, rest: readonly number[], days: readonly number[], decode: Decode, o: Opts): Promise<ModelDays> {
-  const at = (t: number) => (t - run) / HOUR, end = days.at(-1)! + DAY, steps = [...rest, ...days, end].map(at);
+/** Hujan kumulatif sejak awal jalan pada tiap langkah (jam). */
+export async function fetchTotals(s: Source, run: number, steps: readonly number[], decode: Decode, o: Opts): Promise<{ published: number; total: (step: number) => number[] }> {
   let published = run;
   const parts: Uint8Array[] = [];
   // Langkah 0 selalu nol dan tidak punya pesan hujan.
@@ -83,6 +83,12 @@ async function fetchDays(s: Source, run: number, rest: readonly number[], days: 
     if (!d) throw new Error(`${s.name}: langkah ${step} jam hilang setelah dibaca`);
     return d.total;
   };
+  return { published, total };
+}
+
+async function fetchDays(s: Source, run: number, rest: readonly number[], days: readonly number[], decode: Decode, o: Opts): Promise<ModelDays> {
+  const at = (t: number) => (t - run) / HOUR, end = days.at(-1)! + DAY;
+  const { published, total } = await fetchTotals(s, run, [...rest, ...days, end].map(at), decode, o);
   const between = (from: number, to: number) => { const a = total(at(from)), b = total(at(to)); return b.map((v, c) => v - a[c]!); };
   return { name: s.name, run, published, days: days.map((d) => between(d, d + DAY)), rest: rest.map((from) => ({ from, mm: between(from, days[0]!) })) };
 }

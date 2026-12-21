@@ -7,6 +7,8 @@ import { FRAME_COLS, FRAME_CORNERS, FRAME_ROWS } from "./frames.ts";
 export const MODEL_PREFIX = "noaa-err/prakiraan-model/v1";
 /** Grid 0,1 derajat; `north` dan `west` adalah PUSAT sel pertama. Seluas gambar hujan satelit (FRAME_CORNERS) ditambah dua sel, agar campurannya tidak bertepi. */
 export const MODEL_GRID = { north: -3.8, west: 103.8, step: 0.1, rows: 75, cols: 135 } as const;
+/** Berkas per langkah model selain IFS (scripts/prakiraan-langkah.ts); bentuknya RainModel. */
+export const stepsKey = (model: string) => `${MODEL_PREFIX}/langkah-${model}.json`;
 /** Data yang waktu mulai modelnya lebih tua dari ini tidak ditampilkan. */
 export const MODEL_MAX_AGE = 36 * 3600;
 const HOUR = 3600, DAY = 86400;
