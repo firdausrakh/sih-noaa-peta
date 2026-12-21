@@ -1,5 +1,5 @@
 /**
- * Ambil prakiraan hujan ECMWF IFS 0,1 derajat (data terbuka, CC-BY-4.0) untuk wilayah kerja. Node 24+, dan Python dengan
+ * Ambil prakiraan hujan ECMWF IFS 0,1 derajat (data terbuka, CC-BY-4.0) untuk Jawa dan sekitarnya. Node 24+, dan Python dengan
  * paket eccodes untuk membaca GRIB (variabel PYTHON, bawaan python3).
  *
  *   node apps/web/scripts/prakiraan-model.ts --dir <folder>            tulis ke folder lokal (uji)
@@ -77,7 +77,9 @@ async function fetchStep(run: number, step: number, o: Opts): Promise<{ bytes: U
 
 export async function run(store: Store, decode: Decode, o: Opts & { check?: boolean } = {}): Promise<{ run: number | null; model?: RainModel }> {
   const stored = await store.get(KEY);
-  const before = stored ? (JSON.parse(new TextDecoder().decode(stored)) as RainModel).run : 0;
+  const old = stored && (JSON.parse(new TextDecoder().decode(stored)) as RainModel);
+  // Berkas dengan grid lama diganti walau jalan modelnya sama.
+  const before = old && JSON.stringify(old.grid) === JSON.stringify(MODEL_GRID) ? old.run : 0;
   const next = await newestRun(before, o);
   if (next === null || o.check) return { run: next };
   const parts: Awaited<ReturnType<typeof fetchStep>>[] = [];

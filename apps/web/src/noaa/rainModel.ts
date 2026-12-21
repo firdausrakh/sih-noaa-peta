@@ -1,13 +1,13 @@
 /**
- * Prakiraan hujan dari model (ECMWF IFS, kelak GSMaP RIKEN) untuk wilayah kerja. Satu bentuk berkas untuk semua sumber,
+ * Prakiraan hujan dari model (ECMWF IFS, kelak GSMaP RIKEN) untuk Jawa dan sekitarnya. Satu bentuk berkas untuk semua sumber,
  * agar tampilan tidak perlu tahu sumbernya. Dipakai peramban dan scripts/prakiraan-model.ts (tanpa dependensi).
  */
 import { DAS_CELLS } from "./dasCells.ts";
 import { FRAME_COLS, FRAME_CORNERS, FRAME_ROWS } from "./frames.ts";
 
 export const MODEL_PREFIX = "noaa-err/prakiraan-model/v1";
-/** Grid 0,1 derajat; `north` dan `west` adalah PUSAT sel pertama. Wilayah kerja ditambah sekitar dua sel. */
-export const MODEL_GRID = { north: -6.9, west: 108.6, step: 0.1, rows: 17, cols: 27 } as const;
+/** Grid 0,1 derajat; `north` dan `west` adalah PUSAT sel pertama. Seluas gambar hujan satelit (FRAME_CORNERS) ditambah dua sel, agar campurannya tidak bertepi. */
+export const MODEL_GRID = { north: -3.8, west: 103.8, step: 0.1, rows: 75, cols: 135 } as const;
 /** Data yang waktu mulai modelnya lebih tua dari ini tidak ditampilkan. */
 export const MODEL_MAX_AGE = 36 * 3600;
 const HOUR = 3600, DAY = 86400;
@@ -116,11 +116,19 @@ export function dasSum(m: RainModel, das: number, p: Period): number | null {
   return steps && steps.reduce((a, i) => a + m.dasMm[i]![das]!, 0) / 100;
 }
 
-/** Hujan per langkah satu DAS untuk grafik, mulai langkah yang sedang berjalan, paling jauh 48 jam. */
-export function dasSeries(m: RainModel, das: number, now: number): { time: number; mm: number }[] {
+/** Hujan per langkah satu kolom data untuk grafik, mulai langkah yang sedang berjalan, paling jauh 48 jam. */
+function series(m: RainModel, values: number[][], column: number, now: number): { time: number; mm: number }[] {
   const start = currentStart(m, now);
   if (start === null) return [];
-  return m.times.flatMap((time, i) => (time > start && time <= start + 2 * DAY ? [{ time, mm: m.dasMm[i]![das]! / 100 }] : []));
+  return m.times.flatMap((time, i) => (time > start && time <= start + 2 * DAY ? [{ time, mm: values[i]![column]! / 100 }] : []));
+}
+export const dasSeries = (m: RainModel, das: number, now: number) => series(m, m.dasMm, das, now);
+export const cellSeries = (m: RainModel, cell: number, now: number) => series(m, m.mm, cell, now);
+
+/** Indeks sel yang memuat koordinat, sama dengan kotak yang tergambar di peta; null bila di luar grid. */
+export function modelCell({ north, west, step, rows, cols }: RainModel["grid"], lat: number, lon: number): number | null {
+  const r = Math.round((north - lat) / step), c = Math.round((lon - west) / step);
+  return r < 0 || c < 0 || r >= rows || c >= cols ? null : r * cols + c;
 }
 
 /** Masih layak ditampilkan? */
