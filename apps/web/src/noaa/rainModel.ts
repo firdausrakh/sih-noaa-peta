@@ -78,22 +78,25 @@ function currentStart(m: RainModel, now: number): number | null {
   return i < 0 ? null : i ? m.times[i - 1]! : m.run;
 }
 
-/**
- * Kolom tabel. Prakiraan yang mencapai beberapa hari: sisa hari ini lalu paling banyak tiga hari penuh, 07.00 sampai 07.00 WIB
- * (= hari UTC). Prakiraan yang pendek (misalnya 12 jam): per 3 jam.
- */
-export function periods(m: RainModel, now: number): { daily: boolean; list: Period[] } {
-  const start = currentStart(m, now), end = m.times.at(-1)!;
-  if (start === null) return { daily: false, list: [] };
-  const dayEnd = (Math.floor(now / DAY) + 1) * DAY;
-  if (end < dayEnd + DAY) {
-    const list: Period[] = [];
-    for (let t = start; t + 3 * HOUR <= end && list.length < 4; t += 3 * HOUR) list.push({ from: t, to: t + 3 * HOUR });
-    return { daily: false, list };
-  }
-  const list: Period[] = [{ from: start, to: dayEnd }];
-  for (let t = dayEnd; t + DAY <= end && list.length < 4; t += DAY) list.push({ from: t, to: t + DAY });
-  return { daily: true, list };
+/** Hari yang ditampilkan: sisa hari ini lalu paling banyak tujuh hari penuh, 07.00 sampai 07.00 WIB (= hari UTC). */
+export function dailyPeriods(m: RainModel, now: number): Period[] {
+  const start = currentStart(m, now), end = m.times.at(-1)!, today = (Math.floor(now / DAY) + 1) * DAY;
+  if (start === null || end < today) return [];
+  const list: Period[] = [{ from: start, to: today }];
+  for (let t = today; t + DAY <= end && list.length < 8; t += DAY) list.push({ from: t, to: t + DAY });
+  return list;
+}
+
+/** Delapan rentang 3 jam sampai sekitar 24 jam setelah `base`, berbatas di jam langkah model (07, 10, 13 WIB, dan seterusnya). Yang pertama hanya sisanya. */
+export function threeHourPeriods(base: number): Period[] {
+  const first = (Math.floor(base / (3 * HOUR)) + 1) * 3 * HOUR;
+  return Array.from({ length: 8 }, (_, i) => ({ from: i ? first + (i - 1) * 3 * HOUR : base, to: first + i * 3 * HOUR }));
+}
+
+/** Laju rata-rata (mm/jam) langkah model yang memuat 10 menit sebelum `time`; `values` = m.mm atau m.dasMm. Null di luar jangkauan. */
+export function stepRate(m: RainModel, values: number[][], column: number, time: number): number | null {
+  const i = m.times.findIndex((t) => t >= time), start = i > 0 ? m.times[i - 1]! : m.run;
+  return i < 0 || time <= start ? null : (values[i]![column]! / 100 / (m.times[i]! - start)) * HOUR;
 }
 
 /** Langkah yang tepat mengisi rentang; null bila batasnya tidak jatuh di batas langkah. */
@@ -116,15 +119,6 @@ export function dasSum(m: RainModel, das: number, p: Period): number | null {
   return steps && steps.reduce((a, i) => a + m.dasMm[i]![das]!, 0) / 100;
 }
 
-/** Hujan per langkah satu kolom data untuk grafik, mulai langkah yang sedang berjalan, paling jauh 48 jam. */
-function series(m: RainModel, values: number[][], column: number, now: number): { time: number; mm: number }[] {
-  const start = currentStart(m, now);
-  if (start === null) return [];
-  return m.times.flatMap((time, i) => (time > start && time <= start + 2 * DAY ? [{ time, mm: values[i]![column]! / 100 }] : []));
-}
-export const dasSeries = (m: RainModel, das: number, now: number) => series(m, m.dasMm, das, now);
-export const cellSeries = (m: RainModel, cell: number, now: number) => series(m, m.mm, cell, now);
-
 /** Indeks sel yang memuat koordinat, sama dengan kotak yang tergambar di peta; null bila di luar grid. */
 export function modelCell({ north, west, step, rows, cols }: RainModel["grid"], lat: number, lon: number): number | null {
   const r = Math.round((north - lat) / step), c = Math.round((lon - west) / step);
@@ -132,7 +126,7 @@ export function modelCell({ north, west, step, rows, cols }: RainModel["grid"], 
 }
 
 /** Masih layak ditampilkan? */
-export const usableModel = (m: RainModel, now: number) => now - m.run <= MODEL_MAX_AGE && periods(m, now).list.length > 0;
+export const usableModel = (m: RainModel, now: number) => now - m.run <= MODEL_MAX_AGE && dailyPeriods(m, now).length > 0;
 
 /** Kelas hujan (mm): batas bawah dan warna, satu rona dari terang ke gelap agar tidak tertukar dengan skala mm/jam satelit. */
 export const MODEL_CLASSES: readonly { min: number; label: string; color: readonly [number, number, number] }[] = [

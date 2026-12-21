@@ -18,8 +18,13 @@ import { dirStore, r2Store, type Store } from "./noaa-store.ts";
 
 export const MIRRORS = ["https://storage.googleapis.com/ecmwf-open-data", "https://ecmwf-forecasts.s3.eu-central-1.amazonaws.com"];
 const HOUR = 3600, RUN_EVERY = 6 * HOUR;
-/** Sampai 108 jam: tiga hari penuh setelah hari ini tetap lengkap sampai jalan berikutnya terbit. */
-export const STEPS = Array.from({ length: 36 }, (_, i) => (i + 1) * 3);
+/**
+ * Langkah tiap 3 jam sampai 144 jam ada di semua jalan. Sisanya, tiap 6 jam sampai 216 jam, hanya terbit pada jalan 00 dan 12 UTC;
+ * jalan 06 dan 18 meminjamnya dari jalan sebelumnya. 216 jam = tujuh hari penuh setelah hari ini, sampai jalan panjang berikutnya terbit.
+ */
+export const NEAR = Array.from({ length: 48 }, (_, i) => (i + 1) * 3);
+export const FAR = Array.from({ length: 12 }, (_, i) => 150 + i * 6);
+const isLong = (run: number) => run % (2 * RUN_EVERY) === 0;
 const KEY = `${MODEL_PREFIX}/ifs.json`;
 
 interface Opts { now?: number; fetcher?: typeof fetch; wait?: (ms: number) => Promise<unknown> }
@@ -56,7 +61,7 @@ async function grab(path: string, range: string | null, o: Opts): Promise<Respon
 export async function newestRun(after: number, o: Opts = {}): Promise<number | null> {
   const now = o.now ?? Date.now() / 1000;
   for (let run = Math.floor(now / RUN_EVERY) * RUN_EVERY; run > after && run > now - 48 * HOUR; run -= RUN_EVERY) {
-    const res = await grab(`${fileBase(run, STEPS.at(-1)!)}.index`, null, o);
+    const res = await grab(`${fileBase(run, (isLong(run) ? FAR : NEAR).at(-1)!)}.index`, null, o);
     if (res) { await res.body?.cancel(); return run; }
   }
   return null;
@@ -78,18 +83,28 @@ async function fetchStep(run: number, step: number, o: Opts): Promise<{ bytes: U
 export async function run(store: Store, decode: Decode, o: Opts & { check?: boolean } = {}): Promise<{ run: number | null; model?: RainModel }> {
   const stored = await store.get(KEY);
   const old = stored && (JSON.parse(new TextDecoder().decode(stored)) as RainModel);
-  // Berkas dengan grid lama diganti walau jalan modelnya sama.
-  const before = old && JSON.stringify(old.grid) === JSON.stringify(MODEL_GRID) ? old.run : 0;
+  // Berkas dengan grid atau jangkauan lama diganti walau jalan modelnya sama.
+  const current = old && JSON.stringify(old.grid) === JSON.stringify(MODEL_GRID) && old.times.length === NEAR.length + FAR.length - (isLong(old.run) ? 0 : 1);
+  const before = current ? old.run : 0;
   const next = await newestRun(before, o);
   if (next === null || o.check) return { run: next };
   const parts: Awaited<ReturnType<typeof fetchStep>>[] = [];
-  for (let i = 0; i < STEPS.length; i += 4) parts.push(...(await Promise.all(STEPS.slice(i, i + 4).map((s) => fetchStep(next, s, o)))));
+  const far = isLong(next) ? next : next - RUN_EVERY;
+  const files = [...NEAR.map((s) => [next, s] as const), ...FAR.map((s) => [far, s] as const)];
+  for (let i = 0; i < files.length; i += 4) parts.push(...(await Promise.all(files.slice(i, i + 4).map(([r, s]) => fetchStep(r, s, o)))));
   const decoded = await decode(Buffer.concat(parts.map((p) => p.bytes)));
-  const steps = STEPS.map((s) => {
+  const total = (s: number) => {
     const d = decoded.find((x) => x.step === s);
     if (!d) throw new Error(`Langkah ${s} jam hilang setelah dibaca`);
-    return { time: next + s * HOUR, total: d.total };
-  });
+    return d.total;
+  };
+  const steps = NEAR.map((s) => ({ time: next + s * HOUR, total: total(s) }));
+  if (far === next) steps.push(...FAR.map((s) => ({ time: next + s * HOUR, total: total(s) })));
+  else {
+    // Langkah 150 jam jalan sebelumnya berakhir tepat di langkah 144 jam jalan ini; hujan setelahnya ditambahkan ke jumlah di sana.
+    const end = steps.at(-1)!.total, from = total(FAR[0]!);
+    steps.push(...FAR.slice(1).map((s) => ({ time: far + s * HOUR, total: total(s).map((v, i) => end[i]! + v - from[i]!) })));
+  }
   const published = Math.max(...parts.map((p) => p.published).filter(Number.isFinite), next);
   const model = buildModel(next, published, steps);
   await store.put(KEY, new TextEncoder().encode(JSON.stringify(model)), "application/json");
