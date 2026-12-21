@@ -2,7 +2,7 @@
  * Hujan harian beberapa model cuaca, dan rata-ratanya ("gabungan"), untuk tujuh hari penuh setelah hari ini. Dibuat scripts/prakiraan-gabungan.ts dan
  * dibaca halaman Prakiraan (tanpa dependensi). Alasan memakai rata-rata: docs/data-processing/prakiraan-hujan.md.
  */
-import { dailyPeriods, dasMeans, dasSum, gridSum, MODEL_GRID, MODEL_MAX_AGE, MODEL_PREFIX, type Period, type RainModel } from "./rainModel.ts";
+import { blockStart, dailyPeriods, dasMeans, dasSum, gridSum, MODEL_GRID, MODEL_MAX_AGE, MODEL_PREFIX, type Period, type RainModel } from "./rainModel.ts";
 
 export const MEAN_MODELS = ["ifs", "aifs", "gfs", "aigfs"] as const;
 export type MeanModel = (typeof MEAN_MODELS)[number];
@@ -24,15 +24,15 @@ export interface DailyMean {
   das: string[];
   /** Awal hari (UTC = 07.00 WIB), hujan tiap sel, dan rata-rata tiap DAS, semuanya 0,01 mm. */
   days: { from: number; mm: number[]; dasMm: number[] }[];
-  /** Hanya berkas satu model: sisa hari ini, mulai `from` (batas 6 jam) sampai 07.00 WIB. */
-  today?: { from: number; mm: number[]; dasMm: number[] };
+  /** Hanya berkas satu model: sisa hari ini, mulai tiap batas 6 jam yang tersisa (`from`) sampai 07.00 WIB. */
+  rest?: { from: number; mm: number[]; dasMm: number[] }[];
 }
 
 /** Tujuh awal hari setelah hari yang sedang berjalan. */
 export const meanDays = (now: number) => Array.from({ length: MEAN_DAYS }, (_, i) => (Math.floor(now / DAY) + 1 + i) * DAY);
 
 /** Satu model: hujan (mm) tiap sel untuk tiap hari di `meanDays`. */
-export interface ModelDays { name: MeanModel; run: number; published: number; days: readonly ArrayLike<number>[]; /** Sisa hari ini. */ today?: { from: number; mm: ArrayLike<number> } }
+export interface ModelDays { name: MeanModel; run: number; published: number; days: readonly ArrayLike<number>[]; /** Sisa hari ini mulai tiap batas 6 jam. */ rest?: readonly { from: number; mm: ArrayLike<number> }[] }
 
 export function buildDailyMean(from: readonly number[], models: readonly ModelDays[], das: string[]): DailyMean {
   const size = MODEL_GRID.rows * MODEL_GRID.cols;
@@ -46,9 +46,8 @@ export function buildDailyMean(from: readonly number[], models: readonly ModelDa
     });
     return { from: start, mm, dasMm: dasMeans(mm) };
   });
-  const today = models.length === 1 ? models[0]!.today : undefined;
-  const left = today && Array.from(today.mm, (v) => Math.round(Math.max(0, v) * 100));
-  return { ...(left && { today: { from: today!.from, mm: left, dasMm: dasMeans(left) } }), format: 1, published: Math.max(...models.map((m) => m.published)), grid: { ...MODEL_GRID }, runs: Object.fromEntries(models.map((m) => [m.name, m.run])), das, days };
+  const rest = (models.length === 1 ? models[0]!.rest : undefined)?.map((r) => { const mm = Array.from(r.mm, (v) => Math.round(Math.max(0, v) * 100)); return { from: r.from, mm, dasMm: dasMeans(mm) }; });
+  return { ...(rest && { rest }), format: 1, published: Math.max(...models.map((m) => m.published)), grid: { ...MODEL_GRID }, runs: Object.fromEntries(models.map((m) => [m.name, m.run])), das, days };
 }
 
 /** Satu kolom tampilan Harian: hujan (mm) tiap sel dan tiap DAS menurut `das` pada model IFS; null bila model pilihan tidak punya datanya. */
@@ -70,8 +69,8 @@ export function outlookDays(ifs: RainModel, choice: DailyChoice, file: DailyMean
     const day = i ? fresh?.days.find((d) => d.from === period.from) : undefined;
     if (day) { used = true; return pick(period, day); }
     if (choice === "gabungan") return own(period);
-    const today = !i && fresh?.today && Math.floor(fresh.today.from / DAY) === Math.floor(now / DAY) ? fresh.today : undefined;
-    return today ? pick({ from: today.from, to: period.to }, today) : { period, cells: null, das: ifs.das.map(() => null) };
+    const rest = i ? undefined : fresh?.rest?.find((r) => r.from === blockStart(now));
+    return rest ? pick(period, rest) : { period, cells: null, das: ifs.das.map(() => null) };
   });
   if (choice !== "gabungan") return { days, models: [choice], published: fresh?.published ?? ifs.published };
   return used ? { days, models: MEAN_MODELS.filter((m) => m === "ifs" || fresh!.runs[m] !== undefined), published: Math.max(ifs.published, fresh!.published) } : plain;

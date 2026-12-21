@@ -74,16 +74,13 @@ export function buildModel(run: number, published: number, steps: { time: number
 /** Rentang waktu yang dijumlahkan: satu kolom tabel dan satu gambar peta. */
 export interface Period { from: number; to: number }
 
-/** Awal langkah yang sedang berjalan pada `now`; null bila prakiraannya sudah habis. */
-function currentStart(m: RainModel, now: number): number | null {
-  const i = m.times.findIndex((t) => t > now);
-  return i < 0 ? null : i ? m.times[i - 1]! : m.run;
-}
+/** Awal 6 jam yang sedang berjalan (07, 13, 19, 01 WIB): jam mulai "Hari ini", sama untuk semua model karena AIFS dan AIGFS hanya punya langkah 6 jam. */
+export const blockStart = (now: number) => Math.floor(now / (6 * HOUR)) * 6 * HOUR;
 
-/** Hari yang ditampilkan: sisa hari ini lalu paling banyak tujuh hari penuh, 07.00 sampai 07.00 WIB (= hari UTC). */
+/** Hari yang ditampilkan: sisa hari ini mulai blockStart lalu paling banyak tujuh hari penuh, 07.00 sampai 07.00 WIB (= hari UTC). */
 export function dailyPeriods(m: RainModel, now: number): Period[] {
-  const start = currentStart(m, now), end = m.times.at(-1)!, today = (Math.floor(now / DAY) + 1) * DAY;
-  if (start === null || end < today) return [];
+  const start = Math.max(blockStart(now), m.run), end = m.times.at(-1)!, today = (Math.floor(now / DAY) + 1) * DAY;
+  if (end < today) return [];
   const list: Period[] = [{ from: start, to: today }];
   for (let t = today; t + DAY <= end && list.length < 8; t += DAY) list.push({ from: t, to: t + DAY });
   return list;
